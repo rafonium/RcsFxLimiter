@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>RcsFxLimiter</AssemblyName>
+    <RootNamespace>RcsFxLimiter</RootNamespace>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <LangVersion>latest</LangVersion>
+
+    <!-- Core KSP + Harmony 2.2.1 (installed in GameData/000_Harmony).
+         Waterfall integration uses soft dynamic discovery (zero hard Waterfall.dll dependency). -->
+    <KspUseCore>true</KspUseCore>
+    <KspUseHarmony>true</KspUseHarmony>
+    <KspDevVerifyOutput>true</KspDevVerifyOutput>
+  </PropertyGroup>
+</Project>
