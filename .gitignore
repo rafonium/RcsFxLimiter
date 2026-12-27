@@ -1,5 +1,31 @@
+# Build outputs & compiled binaries (attach release zips to GitHub Releases from dist/)
 src/bin/
 src/obj/
+**/bin/
+**/obj/
+*.dll
+*.pdb
+*.mdb
+*.zip
+
+# Local asset scratch, Blender backups & Python caches
+work/
+blender/**/*.blend1
+blender/**/*.blend2
+**/__pycache__/
+*.pyc
+*.pyo
+
+# IDE, OS & editor clutter
+.vs/
+.vscode/
+.idea/
 *.user
 *.suo
-.vs/
+*.sln.docstates
+*.cache
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.log
+*.tmp
