@@ -1,4 +1,4 @@
-# Build outputs & compiled binaries (attach release zips to GitHub Releases from dist/)
+# Build outputs and compiled binaries (attach release zips to GitHub Releases)
 src/bin/
 src/obj/
 **/bin/
@@ -8,15 +8,24 @@ src/obj/
 *.mdb
 *.zip
 
-# Local asset scratch, Blender backups & Python caches
+# Local workspace agent metadata (kept on local disk only)
+CONTEXT.md
+AGENTS.md
+
+# Local asset pipelines, scratch work, and dev helper scripts
 work/
-blender/**/*.blend1
-blender/**/*.blend2
+tools/
+scripts/
+blender/
+prototype/
+build.ps1
+rebuild.ps1
+rebuild-assets.ps1
 **/__pycache__/
 *.pyc
 *.pyo
 
-# IDE, OS & editor clutter
+# IDE, OS, and editor clutter
 .vs/
 .vscode/
 .idea/

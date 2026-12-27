@@ -1,24 +1,40 @@
-# RcsFxLimiter (KSP 1.12.5)
+# RcsFxLimiter
 
-FX-only rate limiter and envelope smoother for Kerbal Space Program RCS thrusters.
+RcsFxLimiter is an FX-only rate limiter and envelope smoother for Kerbal Space Program 1.12.5 RCS thrusters. It eliminates SAS audio clicking and 25 to 50 Hz plume strobing without changing RCS thrust, propellant consumption, or attitude control.
 
-## What It Does
-- **Zero physics impact:** `ModuleRCS` thrust forces, propellant usage, `thrustForces[]`, and SAS control remain 100% untouched.
-- **Eliminates SAS audio clicking & plume strobing:**
-  - **Deadband & Hysteresis:** Ignores tiny SAS micro-jitter below threshold (default `4%`) for FX only, scaled cleanly with Thrust Limiter (`thrustPercentage`).
-  - **Min Pulse On-Time (default `80 ms`):** Stretches 1-frame SAS spikes into realistic spacecraft gas puffs.
-  - **Min Cooldown Off-Time (default `100 ms`):** Caps rapid SAS chatter per nozzle into natural pulsing instead of 25–50 Hz strobing.
-  - **Smooth Attack / Exponential Release (`20 ms` / `75 ms`):** Smooth onset and chamber-pressure-like tail decay remove waveform cut-off clicks even on sharp audio volume curves.
-- **Native Waterfall Compatibility (Soft Dependency):**
-  - Dynamically patches `Waterfall.RCSController.UpdateInternal()` via cached IL `FieldRef` delegates (zero hard reference to `Waterfall.dll`, zero reflection per frame).
-  - Preserves Waterfall's `isAwake` sleep optimization, custom slower `responseRateUp`/`responseRateDown` configs, `ModulePartVariants` active transform mapping, and Waterfall Editor `overridden` previews.
-- **Optimized for Large Vessels:**
-  - Compact active-only registry (`0.000 ms` / `0 B` GC when idle).
-  - Fixes stock KSP's `O(N^2)` idle nozzle `part.Effect(..., 0f, i)` churn in `AudioMultiPooledFX` (great for multi-nozzle RCS arrays like `BestPartIsNoPart`).
-  - Uses unscaled real-time `dt` while unpaused so audio stays click-free during 2x–4x physics warp and cuts cleanly on High TimeWarp / pause / rails.
+## How it works
 
-## In-Game Configuration
-Adjust all settings live in flight via:
-**ESC -> Settings -> Difficulty Options -> RCS FX Limiter**
+- **Zero physics impact.** `ModuleRCS` thrust forces, propellant draw, `thrustForces[]`, and SAS control torques stay untouched.
+- **Deadband and hysteresis.** Ignores SAS micro-jitter below threshold (4% default) for visuals and sound only, scaled with the part's `thrustPercentage` limiter.
+- **Minimum pulse and cooldown timers.** Holds brief 1-frame SAS spikes open for at least 80 ms (default) and enforces a 100 ms (default) per-nozzle cooldown between pulses so thrusters fire discrete gas puffs instead of chattering.
+- **Smooth attack and exponential release.** A 20 ms attack ramp and 75 ms exponential tail decay remove audio waveform clicks even on sharp volume curves.
+- **Soft Waterfall integration.** Patches `Waterfall.RCSController.UpdateInternal()` through cached IL `FieldRef` delegates with zero hard reference to `Waterfall.dll` and zero per-frame reflection. Preserves Waterfall's `isAwake` sleep optimization, custom slower `responseRateUp` and `responseRateDown` configs, `ModulePartVariants` active transform mapping, and editor `overridden` previews.
+- **Low overhead on large vessels.** Tracks only active thrusters (0.000 ms and 0 B GC when idle) and avoids stock KSP's `O(N^2)` idle nozzle `part.Effect(..., 0f, i)` churn inside `AudioMultiPooledFX`. Uses unscaled real-time `dt` while unpaused so audio stays clean during 2x to 4x physics warp and cuts off cleanly during high time warp, rails, or pause.
 
-Default values for new saves can also be edited in `GameData/RcsFxLimiter/RcsFxLimiter.cfg`.
+## Configuration
+
+Adjust all settings live in flight via `ESC`, `Settings`, `Difficulty Options`, `RCS FX Limiter`. Default values for new saves live in `GameData/RcsFxLimiter/RcsFxLimiter.cfg`.
+
+## Requirements and installation
+
+Required:
+
+- Kerbal Space Program 1.12.5
+- HarmonyKSP (`000_Harmony`)
+
+Optional:
+
+- Waterfall (automatically detected at runtime)
+
+Installation:
+
+1. Download `RcsFxLimiter.zip` from [GitHub Releases](https://github.com/rafonium/RcsFxLimiter/releases).
+2. Extract `GameData/RcsFxLimiter/` into `<KSP>/GameData/`.
+
+## Building from source
+
+Compile `src/RcsFxLimiter.csproj` targeting `.NET Framework 4.7.2` against KSP 1.12.5 managed assemblies with `<Private>false</Private>` on all KSP, Unity, and Harmony references.
+
+## License
+
+MIT License. See [LICENSE](LICENSE).
