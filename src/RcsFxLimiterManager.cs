@@ -13,7 +13,7 @@ namespace RcsFxLimiter
     public sealed class RcsFxLimiterManager : MonoBehaviour
     {
         private const float MaxFrameDt = 0.1f;
-        private const float LinearFloorDecayRate = 0.08f; // Ensures smooth crossing of sharp 0.02 audio thresholds & deterministic snap-to-zero
+        private const float LinearFloorDecayRate = 0.035f; // Gentle tail finish below 5% for deterministic snap-to-zero without distorting main blowdown curve
 
         private static readonly Dictionary<int, RcsFxState> StatesById = new Dictionary<int, RcsFxState>(64);
         private static readonly List<RcsFxState> ActiveStates = new List<RcsFxState>(32);
@@ -152,7 +152,9 @@ namespace RcsFxLimiter
                 return;
             }
 
-            // Precompute exponential release decay factor ONCE per frame (zero Mathf.Exp per nozzle!)
+            // Precompute exponential attack & release factors ONCE per frame (zero Mathf.Exp per nozzle!)
+            float attackTau = RcsFxLimiterSettings.AttackTau;
+            float attackAlpha = attackTau > 0.0005f ? (1f - Mathf.Exp(-dt / attackTau)) : 1f;
             float releaseTau = RcsFxLimiterSettings.ReleaseTau;
             float releaseAlpha = releaseTau > 0.0005f ? (1f - Mathf.Exp(-dt / releaseTau)) : 1f;
             float linearFloorDrop = LinearFloorDecayRate * dt;
@@ -168,7 +170,7 @@ namespace RcsFxLimiter
                     continue;
                 }
 
-                bool stillActive = state.Step(dt, releaseAlpha, linearFloorDrop, applyStockFx);
+                bool stillActive = state.Step(dt, attackAlpha, releaseAlpha, linearFloorDrop, applyStockFx);
                 if (!stillActive)
                 {
                     RemoveFromActiveListAt(i);

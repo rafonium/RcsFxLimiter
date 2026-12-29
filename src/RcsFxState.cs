@@ -151,7 +151,7 @@ namespace RcsFxLimiter
         /// and pushes filtered FX to ModuleRCSFX / ModuleRCS if enabled.
         /// Returns true if any nozzle still has active FX, timers, or pending zero transitions.
         /// </summary>
-        public bool Step(float dt, float releaseAlpha, float linearFloorDrop, bool applyStockFx)
+        public bool Step(float dt, float attackAlpha, float releaseAlpha, float linearFloorDrop, bool applyStockFx)
         {
             int count = NozzleCount;
             if (count <= 0)
@@ -163,7 +163,6 @@ namespace RcsFxLimiter
             float deactThresh = RcsFxLimiterSettings.DeactivationThreshold;
             float minOn = RcsFxLimiterSettings.MinOnTime;
             float minOff = RcsFxLimiterSettings.MinOffTime;
-            float invAttack = RcsFxLimiterSettings.InvAttackTime;
 
             bool anyActive = false;
             bool anyTurningOff = false;
@@ -347,22 +346,21 @@ namespace RcsFxLimiter
                 coolArr[i] = cool;
                 latchedArr[i] = latched;
 
-                // Smooth attack / exponential release envelope
+                // Realistic RCS envelope: fast concave solenoid attack + gradual exponential chamber-blowdown decay
                 float cur = curArr[i];
                 if (target > cur)
                 {
-                    if (invAttack > 0f)
+                    if (attackAlpha >= 1f)
                     {
-                        float refScale = target > 0.25f ? target : 0.25f;
-                        cur += refScale * dt * invAttack;
-                        if (cur > target)
-                        {
-                            cur = target;
-                        }
+                        cur = target;
                     }
                     else
                     {
-                        cur = target;
+                        cur += (target - cur) * attackAlpha;
+                        if (target - cur < 0.002f)
+                        {
+                            cur = target;
+                        }
                     }
                 }
                 else if (target < cur)
@@ -376,8 +374,12 @@ namespace RcsFxLimiter
                         cur += (target - cur) * releaseAlpha;
                         if (target <= 0f)
                         {
-                            // Subtle linear floor guarantees deterministic shutoff while stepping smoothly through low audio thresholds (0.02..0.0)
-                            cur -= linearFloorDrop;
+                            // Keep main decay (1.0 .. 0.05) pure exponential blowdown; only apply tiny linear
+                            // tail floor below 5% for smooth crossing of sharp 0.02 audio curves & clean snap-to-zero.
+                            if (cur < 0.05f)
+                            {
+                                cur -= linearFloorDrop;
+                            }
                             if (cur <= SnapZeroThreshold)
                             {
                                 cur = 0f;

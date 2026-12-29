@@ -59,19 +59,19 @@ namespace RcsFxLimiter
         public int minOffTimeMs = RcsFxLimiterSettings.DefaultMinOffTimeMs;
 
         [GameParameters.CustomIntParameterUI(
-            "Attack Ramp (ms)",
+            "Attack Snap (ms)",
             minValue = 0,
-            maxValue = 150,
-            stepSize = 5,
-            toolTip = "Smooth valve-open ramp time for FX ignition. Eliminates sharp audio start pops.")]
+            maxValue = 100,
+            stepSize = 2,
+            toolTip = "Fast solenoid valve-open rise time (exponential snap). Low values (~10-15 ms) feel punchy without audio pops.")]
         public int attackTimeMs = RcsFxLimiterSettings.DefaultAttackTimeMs;
 
         [GameParameters.CustomIntParameterUI(
             "Release Decay (ms)",
-            minValue = 10,
-            maxValue = 250,
-            stepSize = 5,
-            toolTip = "Smooth chamber pressure / audio fade-out tail. Eliminates harsh audio cut-off clicks.")]
+            minValue = 20,
+            maxValue = 500,
+            stepSize = 10,
+            toolTip = "Gradual chamber-blowdown fade-out tail (exponential decay). Higher values (~150-220 ms) give a realistic gas dissipation tail.")]
         public int releaseTimeMs = RcsFxLimiterSettings.DefaultReleaseTimeMs;
 
         [GameParameters.CustomParameterUI(
@@ -100,10 +100,10 @@ namespace RcsFxLimiter
         public static bool DefaultAffectWaterfall = true;
         public static bool DefaultAffectStockFx = true;
         public static float DefaultDeadbandPercent = 4.0f;
-        public static int DefaultMinOnTimeMs = 80;
-        public static int DefaultMinOffTimeMs = 100;
-        public static int DefaultAttackTimeMs = 20;
-        public static int DefaultReleaseTimeMs = 75;
+        public static int DefaultMinOnTimeMs = 70;
+        public static int DefaultMinOffTimeMs = 110;
+        public static int DefaultAttackTimeMs = 12;
+        public static int DefaultReleaseTimeMs = 180;
         public static bool DefaultDebugLog = false;
 
         // Cached hot-path runtime values
@@ -116,12 +116,12 @@ namespace RcsFxLimiter
 
         public static float ActivationThreshold = 0.04f;
         public static float DeactivationThreshold = 0.02f;
-        public static float MinOnTime = 0.080f;
-        public static float MinOffTime = 0.100f;
-        public static float AttackTime = 0.020f;
-        public static float InvAttackTime = 50.0f;
-        public static float ReleaseTime = 0.075f;
-        public static float ReleaseTau = 0.025f;
+        public static float MinOnTime = 0.070f;
+        public static float MinOffTime = 0.110f;
+        public static float AttackTime = 0.012f;
+        public static float AttackTau = 0.004f;
+        public static float ReleaseTime = 0.180f;
+        public static float ReleaseTau = 0.072f;
         public static bool DebugLog = false;
 
         private static bool _cfgDefaultsLoaded;
@@ -148,8 +148,8 @@ namespace RcsFxLimiter
                         TryReadFloat(node, "deadbandPercent", ref DefaultDeadbandPercent, 0f, 25f);
                         TryReadInt(node, "minOnTimeMs", ref DefaultMinOnTimeMs, 0, 350);
                         TryReadInt(node, "minOffTimeMs", ref DefaultMinOffTimeMs, 0, 400);
-                        TryReadInt(node, "attackTimeMs", ref DefaultAttackTimeMs, 0, 150);
-                        TryReadInt(node, "releaseTimeMs", ref DefaultReleaseTimeMs, 10, 250);
+                        TryReadInt(node, "attackTimeMs", ref DefaultAttackTimeMs, 0, 100);
+                        TryReadInt(node, "releaseTimeMs", ref DefaultReleaseTimeMs, 20, 500);
                         TryReadBool(node, "debugLog", ref DefaultDebugLog);
 
                         Debug.Log("[RcsFxLimiter] Loaded default configuration from RCS_FX_LIMITER_SETTINGS.");
@@ -250,12 +250,13 @@ namespace RcsFxLimiter
             MinOnTime = Mathf.Clamp(minOnTimeMs, 0, 350) * 0.001f;
             MinOffTime = Mathf.Clamp(minOffTimeMs, 0, 400) * 0.001f;
 
-            AttackTime = Mathf.Clamp(attackTimeMs, 0, 150) * 0.001f;
-            InvAttackTime = AttackTime > 0.0005f ? (1f / AttackTime) : 0f;
+            AttackTime = Mathf.Clamp(attackTimeMs, 0, 100) * 0.001f;
+            // Fast concave solenoid rise: reaches ~95% in AttackTime (t = 3 * tau)
+            AttackTau = AttackTime > 0.0005f ? (AttackTime * (1f / 3f)) : 0f;
 
-            ReleaseTime = Mathf.Clamp(releaseTimeMs, 0, 250) * 0.001f;
-            // Exponential decay reaches ~95% decay at t = 3 * tau (i.e. ReleaseTime)
-            ReleaseTau = ReleaseTime > 0.001f ? (ReleaseTime * (1f / 3f)) : 0f;
+            ReleaseTime = Mathf.Clamp(releaseTimeMs, 0, 500) * 0.001f;
+            // Realistic gradual chamber-blowdown exponential tail: reaches ~8% at ReleaseTime (t = 2.5 * tau)
+            ReleaseTau = ReleaseTime > 0.001f ? (ReleaseTime * 0.4f) : 0f;
 
             DebugLog = debugLog;
         }

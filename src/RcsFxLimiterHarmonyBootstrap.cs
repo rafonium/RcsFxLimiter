@@ -28,7 +28,7 @@ namespace RcsFxLimiter
                 _corePatched = true;
 
                 bool waterfallHooked = WaterfallRcsPatch.TryPatch(_harmony);
-                Debug.Log($"[RcsFxLimiter] Initialized v1.0.0 ({HarmonyId}). Stock RCS patched: True | Waterfall patched: {waterfallHooked}");
+                Debug.Log($"[RcsFxLimiter] Initialized v1.1.0 ({HarmonyId}). Stock RCS patched: True | Waterfall patched: {waterfallHooked}");
             }
             catch (Exception ex)
             {

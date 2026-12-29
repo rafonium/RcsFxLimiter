@@ -6,7 +6,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/KSP-1.12.5-0f172a?style=flat-square" alt="KSP 1.12.5">
-  <img src="https://img.shields.io/badge/version-1.0.0-0284c7?style=flat-square" alt="Version 1.0.0">
+  <img src="https://img.shields.io/badge/version-1.1.0-0284c7?style=flat-square" alt="Version 1.1.0">
   <img src="https://img.shields.io/badge/.NET-4.7.2-1e293b?style=flat-square" alt=".NET 4.7.2">
   <img src="https://img.shields.io/badge/Harmony-2.x-334155?style=flat-square" alt="Harmony 2">
   <img src="https://img.shields.io/badge/license-MIT-15803d?style=flat-square" alt="License MIT">
@@ -70,7 +70,7 @@ Each nozzle advances through four states using clamped unscaled real-time `dt = 
 - **`HoldTail`.** Stretches sub-frame spikes to the full `minOnTimeMs` duration so plumes and audio never pop in and out on a single tick.
 - **`Cooldown`.** Enforces a `minOffTimeMs` lockout before the nozzle can re-fire while the envelope decays to zero.
 
-Attack ramps linearly at `max(target, 0.25) * dt / attackTime`. Release decays exponentially with time constant `releaseTau = releaseTime / 3` for 95% decay at `releaseTimeMs`, adds a `0.08 * dt` floor drop, and snaps to `0` below `0.0015`.
+Attack uses a fast concave exponential rise (`attackTau = attackTime / 3`, reaching ~95% in `attackTimeMs`) to mimic crisp solenoid valve opening without audio pops. Release uses a pure exponential chamber-blowdown decay (`releaseTau = releaseTime * 0.4`, reaching ~8% at `releaseTimeMs`) across `1.0 .. 0.05`, then adds a gentle `0.035 * dt` floor drop below `0.05` and snaps cleanly to `0` below `0.0015`.
 
 ### Stock FX and Waterfall dispatch
 
@@ -88,10 +88,10 @@ RCS_FX_LIMITER_SETTINGS
     affectWaterfall = true
     affectStockFx = true
     deadbandPercent = 4.0
-    minOnTimeMs = 80
-    minOffTimeMs = 100
-    attackTimeMs = 20
-    releaseTimeMs = 75
+    minOnTimeMs = 70
+    minOffTimeMs = 110
+    attackTimeMs = 12
+    releaseTimeMs = 180
     debugLog = false
 }
 ```
@@ -102,10 +102,10 @@ RCS_FX_LIMITER_SETTINGS
 | `affectWaterfall` | `true` | `true`, `false` | Applies rate limiting and smoothing to `Waterfall.RCSController`. |
 | `affectStockFx` | `true` | `true`, `false` | Applies rate limiting and smoothing to stock `ModuleRCS` and `ModuleRCSFX`. |
 | `deadbandPercent` | `4.0` | `0.0%` to `25.0%` | Minimum throttle fraction required to trigger visuals and audio. Deactivation sits at half this value. |
-| `minOnTimeMs` | `80` | `0 ms` to `350 ms` | Minimum visual and audio burst duration once a nozzle triggers. |
-| `minOffTimeMs` | `100` | `0 ms` to `400 ms` | Minimum lockout time after a burst ends before the nozzle can re-trigger. |
-| `attackTimeMs` | `20` | `0 ms` to `150 ms` | Attack ramp time from zero to active plume intensity. |
-| `releaseTimeMs` | `75` | `10 ms` to `250 ms` | Exponential tail decay time after firing ends. |
+| `minOnTimeMs` | `70` | `0 ms` to `350 ms` | Minimum visual and audio burst duration once a nozzle triggers. |
+| `minOffTimeMs` | `110` | `0 ms` to `400 ms` | Minimum lockout time after a burst ends before the nozzle can re-trigger. |
+| `attackTimeMs` | `12` | `0 ms` to `100 ms` | Fast concave solenoid valve-open rise time (exponential snap). |
+| `releaseTimeMs` | `180` | `20 ms` to `500 ms` | Gradual exponential chamber-blowdown decay tail after firing ends. |
 | `debugLog` | `false` | `true`, `false` | Enables verbose diagnostics in `KSP.log`. |
 
 ## Architecture and performance
