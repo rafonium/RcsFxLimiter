@@ -44,11 +44,13 @@ RcsFxLimiter intercepts only the visual and audio presentation layer of `ModuleR
 stateDiagram-v2
     [*] --> Idle
     Idle --> Firing: trigger >= deadband
+    Idle --> HoldTail: sub-frame spike and minOn > 0
     Firing --> HoldTail: trigger < deadband * 0.5 and holdTimer > 0
     Firing --> Cooldown: trigger < deadband * 0.5 and holdTimer == 0
-    HoldTail --> Firing: trigger >= deadband
-    HoldTail --> Cooldown: holdTimer expires
+    HoldTail --> Cooldown: holdTimer expires and minOff > 0
+    HoldTail --> Firing: holdTimer expires, minOff == 0, and trigger >= deadband
     Cooldown --> Firing: cooldownTimer expires and trigger >= deadband
+    Cooldown --> HoldTail: cooldownTimer expires on sub-frame spike
     Cooldown --> Idle: cooldownTimer expires and envelope reaches zero
 ```
 
@@ -70,7 +72,7 @@ Each nozzle advances through four states using clamped unscaled real-time `dt = 
 - **`HoldTail`.** Stretches sub-frame spikes to the full `minOnTimeMs` duration so plumes and audio never pop in and out on a single tick.
 - **`Cooldown`.** Enforces a `minOffTimeMs` lockout before the nozzle can re-fire while the envelope decays to zero.
 
-Attack uses a fast concave exponential rise (`attackTau = attackTime / 3`, reaching ~95% in `attackTimeMs`) to mimic crisp solenoid valve opening without audio pops. Release uses a pure exponential chamber-blowdown decay (`releaseTau = releaseTime * 0.4`, reaching ~8% at `releaseTimeMs`) across `1.0 .. 0.05`, then adds a gentle `0.035 * dt` floor drop below `0.05` and snaps cleanly to `0` below `0.0015`.
+Attack uses a fast concave exponential rise with `attackTau = attackTime / 3`, reaching roughly `95%` in `attackTimeMs` to match solenoid valve opening without audio pops. Release uses a pure exponential chamber-blowdown decay with `releaseTau = releaseTime * 0.4`, reaching roughly `8%` at `releaseTimeMs` across `1.0` to `0.05`, then adds a `0.035 * dt` floor drop below `0.05` and snaps to `0` below `0.0015`.
 
 ### Stock FX and Waterfall dispatch
 
@@ -115,14 +117,14 @@ RCS_FX_LIMITER_SETTINGS
 
 | File | Responsibility |
 |---|---|
-| `src/RcsFxLimiterBootstrap.cs` | `[KSPAddon(Instantly, true)]` and `[KSPAddon(MainMenu, true)]` entry points that apply Harmony patches under ID `Rafif.RcsFxLimiter` and bind Waterfall if installed. |
+| `src/RcsFxLimiterHarmonyBootstrap.cs` | `[KSPAddon(Instantly, true)]` and `[KSPAddon(MainMenu, true)]` entry points that apply Harmony patches under ID `Rafif.RcsFxLimiter` and bind Waterfall if installed. |
 | `src/RcsFxLimiterSettings.cs` | `RcsFxLimiterParams` stock Difficulty Options node and static `RcsFxLimiterSettings` hot-path cache. |
 | `src/RcsFxState.cs` | Per-`ModuleRCS` flat parallel arrays storing raw levels, peak latches, nozzle state, timers, and smoothed power. |
 | `src/RcsFxLimiterManager.cs` | Flight-scene manager holding `StatesById` and a swap-remove `ActiveStates` list plus pause and time-warp hooks. |
 | `src/Patches/ModuleRcsPatches.cs` | Harmony hooks on `ModuleRCS` and `ModuleRCSFX` for `FixedUpdate`, `UpdatePowerFX`, `DeactivateFX`, `DeactivatePowerFX`, and `OnDestroy`. |
 | `src/Patches/WaterfallRcsPatch.cs` | Dynamic Harmony prefix on `Waterfall.RCSController.UpdateInternal` backed by IL `FieldRef` delegates. |
 
-**Steady-state cost.** Idle RCS modules do not allocate an `RcsFxState` until a nozzle crosses the deadband. Active states live in a swap-remove list so idle flight costs `0.000 ms` and `0 B` of GC allocation. The exponential decay factor `Mathf.Exp` computes once per frame for all active thrusters, and skipping unchanged `0f` nozzles eliminates stock `AudioMultiPooledFX` idle churn.
+**Steady-state cost.** Idle RCS modules do not allocate an `RcsFxState` until a nozzle crosses the deadband. Active states live in a swap-remove list so idle flight costs `0.000 ms` and `0 B` of GC allocation. Both exponential attack and decay factors compute `Mathf.Exp` once per frame for all active thrusters, and skipping unchanged `0f` nozzles stops stock `AudioMultiPooledFX` idle churn.
 
 </details>
 
