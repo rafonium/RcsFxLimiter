@@ -159,6 +159,7 @@ namespace RcsFxLimiter
             float releaseAlpha = releaseTau > 0.0005f ? (1f - Mathf.Exp(-dt / releaseTau)) : 1f;
             float linearFloorDrop = LinearFloorDecayRate * dt;
             bool applyStockFx = RcsFxLimiterSettings.IsStockFxActive;
+            bool solenoidPwmMode = RcsFxLimiterSettings.SolenoidPwmMode;
 
             for (int i = activeCount - 1; i >= 0; i--)
             {
@@ -170,7 +171,7 @@ namespace RcsFxLimiter
                     continue;
                 }
 
-                bool stillActive = state.Step(dt, attackAlpha, releaseAlpha, linearFloorDrop, applyStockFx);
+                bool stillActive = state.Step(dt, attackAlpha, releaseAlpha, linearFloorDrop, applyStockFx, solenoidPwmMode);
                 if (!stillActive)
                 {
                     RemoveFromActiveListAt(i);
@@ -272,6 +273,8 @@ namespace RcsFxLimiter
                 state.EnsureCapacity(count);
             }
 
+            state.SolenoidPulsePower = pctScale;
+
             float[] latestVis = state.LatestRawVisual;
             float[] latestTrig = state.LatestRawTrigger;
             float[] peakVis = state.PeakRawVisual;
@@ -338,6 +341,14 @@ namespace RcsFxLimiter
                 ForceStopState(ActiveStates[i], alsoDeactivateStockFx);
             }
             ActiveStates.Clear();
+        }
+
+        internal static void ResetPwmAccumulators()
+        {
+            for (int i = 0; i < ActiveStates.Count; i++)
+            {
+                ActiveStates[i].ResetPwmAccumulator();
+            }
         }
 
         internal static void RemoveModule(ModuleRCS rcs)

@@ -32,6 +32,19 @@ namespace RcsFxLimiter
             toolTip = "Apply FX rate limiting and anti-click smoothing to ModuleRCS / ModuleRCSFX audio and particle FX.")]
         public bool affectStockFx = RcsFxLimiterSettings.DefaultAffectStockFx;
 
+        [GameParameters.CustomParameterUI(
+            "Realistic Solenoid PWM Mode",
+            toolTip = "Translates analog SAS/MechJeb throttle into realistic full-power ON/OFF spacecraft solenoid pulses (FX only; physics untouched).")]
+        public bool solenoidPwmMode = RcsFxLimiterSettings.DefaultSolenoidPwmMode;
+
+        [GameParameters.CustomIntParameterUI(
+            "PWM Continuous Threshold (%)",
+            minValue = 50,
+            maxValue = 100,
+            stepSize = 5,
+            toolTip = "Throttle percentage at or above which Solenoid PWM locks into a continuous burn (70% keeps 45° canted nozzles continuous on full input).")]
+        public int pwmContinuousThresholdPercent = RcsFxLimiterSettings.DefaultPwmContinuousThresholdPercent;
+
         [GameParameters.CustomFloatParameterUI(
             "SAS Micro-Jitter Deadband (%)",
             minValue = 0f,
@@ -85,7 +98,15 @@ namespace RcsFxLimiter
             {
                 return true;
             }
-            return enabled;
+            if (!enabled)
+            {
+                return false;
+            }
+            if (member.Name == nameof(pwmContinuousThresholdPercent))
+            {
+                return solenoidPwmMode;
+            }
+            return true;
         }
     }
 
@@ -99,6 +120,8 @@ namespace RcsFxLimiter
         public static bool DefaultEnabled = true;
         public static bool DefaultAffectWaterfall = true;
         public static bool DefaultAffectStockFx = true;
+        public static bool DefaultSolenoidPwmMode = true;
+        public static int DefaultPwmContinuousThresholdPercent = 70;
         public static float DefaultDeadbandPercent = 4.0f;
         public static int DefaultMinOnTimeMs = 70;
         public static int DefaultMinOffTimeMs = 110;
@@ -110,6 +133,8 @@ namespace RcsFxLimiter
         public static bool Enabled = true;
         public static bool AffectWaterfall = true;
         public static bool AffectStockFx = true;
+        public static bool SolenoidPwmMode = true;
+        public static float PwmContinuousThreshold = 0.70f;
         public static bool IsAnyActive = true;
         public static bool IsWaterfallActive = true;
         public static bool IsStockFxActive = true;
@@ -145,6 +170,8 @@ namespace RcsFxLimiter
                         TryReadBool(node, "enabled", ref DefaultEnabled);
                         TryReadBool(node, "affectWaterfall", ref DefaultAffectWaterfall);
                         TryReadBool(node, "affectStockFx", ref DefaultAffectStockFx);
+                        TryReadBool(node, "solenoidPwmMode", ref DefaultSolenoidPwmMode);
+                        TryReadInt(node, "pwmContinuousThresholdPercent", ref DefaultPwmContinuousThresholdPercent, 50, 100);
                         TryReadFloat(node, "deadbandPercent", ref DefaultDeadbandPercent, 0f, 25f);
                         TryReadInt(node, "minOnTimeMs", ref DefaultMinOnTimeMs, 0, 350);
                         TryReadInt(node, "minOffTimeMs", ref DefaultMinOffTimeMs, 0, 400);
@@ -165,6 +192,8 @@ namespace RcsFxLimiter
                 DefaultEnabled,
                 DefaultAffectWaterfall,
                 DefaultAffectStockFx,
+                DefaultSolenoidPwmMode,
+                DefaultPwmContinuousThresholdPercent,
                 DefaultDeadbandPercent,
                 DefaultMinOnTimeMs,
                 DefaultMinOffTimeMs,
@@ -182,6 +211,7 @@ namespace RcsFxLimiter
 
             bool wasAnyActive = IsAnyActive;
             bool wasStockActive = IsStockFxActive;
+            bool wasPwmMode = SolenoidPwmMode;
 
             try
             {
@@ -192,6 +222,8 @@ namespace RcsFxLimiter
                         p.enabled,
                         p.affectWaterfall,
                         p.affectStockFx,
+                        p.solenoidPwmMode,
+                        p.pwmContinuousThresholdPercent,
                         p.deadbandPercent,
                         p.minOnTimeMs,
                         p.minOffTimeMs,
@@ -205,6 +237,8 @@ namespace RcsFxLimiter
                         DefaultEnabled,
                         DefaultAffectWaterfall,
                         DefaultAffectStockFx,
+                        DefaultSolenoidPwmMode,
+                        DefaultPwmContinuousThresholdPercent,
                         DefaultDeadbandPercent,
                         DefaultMinOnTimeMs,
                         DefaultMinOffTimeMs,
@@ -223,12 +257,18 @@ namespace RcsFxLimiter
             {
                 RcsFxLimiterManager.ForceStopAll(alsoDeactivateStockFx: true);
             }
+            else if (wasPwmMode != SolenoidPwmMode)
+            {
+                RcsFxLimiterManager.ResetPwmAccumulators();
+            }
         }
 
         private static void ApplyValues(
             bool enabled,
             bool affectWaterfall,
             bool affectStockFx,
+            bool solenoidPwmMode,
+            int pwmContinuousThresholdPercent,
             float deadbandPercent,
             int minOnTimeMs,
             int minOffTimeMs,
@@ -239,6 +279,8 @@ namespace RcsFxLimiter
             Enabled = enabled;
             AffectWaterfall = affectWaterfall;
             AffectStockFx = affectStockFx;
+            SolenoidPwmMode = solenoidPwmMode;
+            PwmContinuousThreshold = Mathf.Clamp(pwmContinuousThresholdPercent, 50, 100) * 0.01f;
             IsWaterfallActive = enabled && affectWaterfall;
             IsStockFxActive = enabled && affectStockFx;
             IsAnyActive = enabled && (affectWaterfall || affectStockFx);

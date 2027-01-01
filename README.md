@@ -2,11 +2,11 @@
 
 <h1>RcsFxLimiter</h1>
 
-<p>Zero-physics-impact RCS audio and plume rate limiter with attack-hold-release smoothing for Kerbal Space Program 1.12.5 stock FX and Waterfall.</p>
+<p>Zero-physics-impact RCS solenoid PWM modulator, rate limiter, and attack-hold-release envelope for Kerbal Space Program 1.12.5 stock FX and Waterfall.</p>
 
 <p>
   <img src="https://img.shields.io/badge/KSP-1.12.5-0f172a?style=flat-square" alt="KSP 1.12.5">
-  <img src="https://img.shields.io/badge/version-1.1.0-0284c7?style=flat-square" alt="Version 1.1.0">
+  <img src="https://img.shields.io/badge/version-1.2.0-0284c7?style=flat-square" alt="Version 1.2.0">
   <img src="https://img.shields.io/badge/.NET-4.7.2-1e293b?style=flat-square" alt=".NET 4.7.2">
   <img src="https://img.shields.io/badge/Harmony-2.x-334155?style=flat-square" alt="Harmony 2">
   <img src="https://img.shields.io/badge/license-MIT-15803d?style=flat-square" alt="License MIT">
@@ -27,7 +27,7 @@
 
 KSP's SAS PID controller stabilizes attitude by sending single-frame micro-pulses at 25 Hz to 50 Hz across opposing RCS thrusters. Those pulses cause rapid audio clicking inside stock `AudioMultiPooledFX`, strobing plumes in both stock effects and Waterfall, and quadratic idle-nozzle `part.Effect` churn across multi-nozzle blocks.
 
-RcsFxLimiter intercepts only the visual and audio presentation layer of `ModuleRCS`, `ModuleRCSFX`, and `Waterfall.RCSController`. It never alters thrust forces, `thrustForces[]`, propellant flow, or SAS control torques. Every nozzle runs through an independent deadband, hysteresis latch, cooldown timer, and attack-release envelope so brief SAS micro-corrections stay silent while real attitude burns trigger clean, continuous plumes and audio.
+RcsFxLimiter intercepts only the visual and audio presentation layer of `ModuleRCS`, `ModuleRCSFX`, and `Waterfall.RCSController`. It never alters thrust forces, `thrustForces[]`, propellant flow, or SAS control torques. By default it translates analog SAS and MechJeb throttle into realistic full-power ON/OFF spacecraft solenoid pulses (PWPF / sigma-delta modulation), with a live toggle to switch back to analog rate-limited mode in Difficulty Options. Every nozzle runs through an independent deadband, impulse modulator, cooldown lockout, and fast-attack / gradual-blowdown envelope so micro-corrections stay crisp and click-free while large burns stay continuous.
 
 | Property | Value |
 |---|---|
@@ -63,16 +63,17 @@ A Harmony prefix and finalizer on `ModuleRCS.FixedUpdate` read `rcs.thrustForces
 
 Inter-frame peaks accumulate between physics ticks so `RcsFxLimiterManager.Update`, which runs between `FixedUpdate` and Waterfall's `LateUpdate`, never misses a single-tick pulse. The activation threshold equals `deadbandPercent * 0.01`, and the deactivation threshold sits at half that value to prevent boundary chatter.
 
-### Four-state nozzle gate and envelope smoother
+### Realistic Solenoid PWM mode (default) and Analog mode
 
-Each nozzle advances through four states using clamped unscaled real-time `dt = min(Time.unscaledDeltaTime, 0.1 s)`. State updates freeze on pause and stop immediately on high rails time warp:
+Each nozzle advances using clamped unscaled real-time `dt = min(Time.unscaledDeltaTime, 0.1 s)`. State updates freeze on pause and stop immediately on high rails time warp:
 
-- **`Idle`.** Zero visual output until trigger power crosses `deadbandPercent`.
-- **`Firing`.** Latches the `minOnTimeMs` timer and drives the output upward toward raw visual power.
-- **`HoldTail`.** Stretches sub-frame spikes to the full `minOnTimeMs` duration so plumes and audio never pop in and out on a single tick.
-- **`Cooldown`.** Enforces a `minOffTimeMs` lockout before the nozzle can re-fire while the envelope decays to zero.
+- **Realistic Solenoid PWM (`solenoidPwmMode = true`, default).** Runs a leading-edge PWPF / sigma-delta impulse accumulator per nozzle:
+  - **Low and medium demand (`deadband` to `pwmContinuousThresholdPercent`).** Analog SAS/MechJeb throttle integrates into a per-nozzle impulse accumulator. A small pre-trigger window (`15%` of `minOnTimeMs`) rejects single-frame noise spikes while firing crisp, full-power solenoid puffs once sustained demand builds up. Duty cycle matches the commanded average impulse (for example, `5%` fires a `70 ms` full-power puff roughly every `1.4 s`; `15%` fires roughly every `0.47 s`). Above cooldown saturation, pulses widen automatically to conserve impulse while still respecting `minOffTimeMs`.
+  - **High and manual demand (`>= pwmContinuousThresholdPercent`, default `70%`).** Opens immediately on frame 1 with zero lag and stays locked in an unbroken continuous burn until input ends (the `70%` default also keeps 45-degree canted capsule nozzles continuous under full manual input).
+  - **Idle bleed-to-sleep.** Once demand drops below the deadband and cooldown finishes, residual accumulator balance bleeds cleanly back to zero so inactive RCS modules return to `0.000 ms` CPU cost.
+- **Analog rate-limited mode (`solenoidPwmMode = false`).** Uses the four-state gate (`Idle`, `Firing`, `HoldTail`, `Cooldown`) directly on proportional raw visual thrust.
 
-Attack uses a fast concave exponential rise with `attackTau = attackTime / 3`, reaching roughly `95%` in `attackTimeMs` to match solenoid valve opening without audio pops. Release uses a pure exponential chamber-blowdown decay with `releaseTau = releaseTime * 0.4`, reaching roughly `8%` at `releaseTimeMs` across `1.0` to `0.05`, then adds a `0.035 * dt` floor drop below `0.05` and snaps to `0` below `0.0015`.
+Both modes feed their target into the same realistic valve-and-chamber envelope: attack uses a fast concave exponential rise with `attackTau = attackTime / 3` (reaching ~`95%` in `attackTimeMs`), and release uses a pure exponential chamber-blowdown decay with `releaseTau = releaseTime * 0.4` (reaching ~`8%` at `releaseTimeMs` across `1.0` to `0.05`), plus a gentle `0.035 * dt` floor drop below `0.05` and clean snap to `0` below `0.0015`.
 
 ### Stock FX and Waterfall dispatch
 
@@ -89,6 +90,8 @@ RCS_FX_LIMITER_SETTINGS
     enabled = true
     affectWaterfall = true
     affectStockFx = true
+    solenoidPwmMode = true
+    pwmContinuousThresholdPercent = 70
     deadbandPercent = 4.0
     minOnTimeMs = 70
     minOffTimeMs = 110
@@ -103,9 +106,11 @@ RCS_FX_LIMITER_SETTINGS
 | `enabled` | `true` | `true`, `false` | Master toggle for the plugin. |
 | `affectWaterfall` | `true` | `true`, `false` | Applies rate limiting and smoothing to `Waterfall.RCSController`. |
 | `affectStockFx` | `true` | `true`, `false` | Applies rate limiting and smoothing to stock `ModuleRCS` and `ModuleRCSFX`. |
+| `solenoidPwmMode` | `true` | `true`, `false` | Translates analog SAS/MechJeb throttle into full-power ON/OFF solenoid pulses (FX only). Disable for proportional analog mode. |
+| `pwmContinuousThresholdPercent` | `70` | `50%` to `100%` | Throttle threshold where Solenoid PWM locks into a continuous full-power burn (`70%` keeps 45° canted nozzles continuous on full manual input). |
 | `deadbandPercent` | `4.0` | `0.0%` to `25.0%` | Minimum throttle fraction required to trigger visuals and audio. Deactivation sits at half this value. |
-| `minOnTimeMs` | `70` | `0 ms` to `350 ms` | Minimum visual and audio burst duration once a nozzle triggers. |
-| `minOffTimeMs` | `110` | `0 ms` to `400 ms` | Minimum lockout time after a burst ends before the nozzle can re-trigger. |
+| `minOnTimeMs` | `70` | `0 ms` to `350 ms` | Minimum burst / solenoid impulse-bit duration once a nozzle fires. |
+| `minOffTimeMs` | `110` | `0 ms` to `400 ms` | Minimum lockout time after a burst ends before the nozzle can re-fire. |
 | `attackTimeMs` | `12` | `0 ms` to `100 ms` | Fast concave solenoid valve-open rise time (exponential snap). |
 | `releaseTimeMs` | `180` | `20 ms` to `500 ms` | Gradual exponential chamber-blowdown decay tail after firing ends. |
 | `debugLog` | `false` | `true`, `false` | Enables verbose diagnostics in `KSP.log`. |

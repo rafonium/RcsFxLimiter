@@ -15,6 +15,11 @@ namespace RcsFxLimiter
         private const byte StateCooldown = 3;
 
         private const float SnapZeroThreshold = 0.0015f;
+        private const float MinPwmPulseQuantum = 0.020f;
+        private const float PwmPreTriggerRatio = 0.15f;
+        private const float PwmIdlePosBleedRate = 0.04f;
+        private const float PwmIdleNegRecoverRate = 0.15f;
+        private const float PwmAccumZeroEpsilon = 0.0001f;
 
         public readonly ModuleRCS Module;
         public readonly ModuleRCSFX ModuleFx;
@@ -23,6 +28,7 @@ namespace RcsFxLimiter
         public bool InActiveList;
         public int ActiveListIndex = -1;
         public int NozzleCount;
+        public float SolenoidPulsePower = 1f;
 
         // Flat parallel per-nozzle arrays (zero per-frame GC)
         public float[] LatestRawVisual;
@@ -34,6 +40,7 @@ namespace RcsFxLimiter
         public float[] HoldTimer;
         public float[] CooldownTimer;
         public float[] LatchedPower;
+        public float[] PwmAccumulator;
         public float[] CurrentPower;
         public float[] LastSentFx;
 
@@ -68,6 +75,7 @@ namespace RcsFxLimiter
                     Array.Clear(HoldTimer, oldCount, delta);
                     Array.Clear(CooldownTimer, oldCount, delta);
                     Array.Clear(LatchedPower, oldCount, delta);
+                    Array.Clear(PwmAccumulator, oldCount, delta);
                     Array.Clear(CurrentPower, oldCount, delta);
                     Array.Clear(LastSentFx, oldCount, delta);
                 }
@@ -86,6 +94,7 @@ namespace RcsFxLimiter
             ResizeArray(ref HoldTimer, oldLen, newCap);
             ResizeArray(ref CooldownTimer, oldLen, newCap);
             ResizeArray(ref LatchedPower, oldLen, newCap);
+            ResizeArray(ref PwmAccumulator, oldLen, newCap);
             ResizeArray(ref CurrentPower, oldLen, newCap);
             ResizeArray(ref LastSentFx, oldLen, newCap);
 
@@ -142,16 +151,336 @@ namespace RcsFxLimiter
             Array.Clear(HoldTimer, 0, NozzleCount);
             Array.Clear(CooldownTimer, 0, NozzleCount);
             Array.Clear(LatchedPower, 0, NozzleCount);
+            Array.Clear(PwmAccumulator, 0, NozzleCount);
             Array.Clear(CurrentPower, 0, NozzleCount);
             Array.Clear(LastSentFx, 0, NozzleCount);
         }
 
+        public void ResetPwmAccumulator()
+        {
+            if (NozzleCount > 0 && PwmAccumulator != null)
+            {
+                Array.Clear(PwmAccumulator, 0, NozzleCount);
+            }
+        }
+
         /// <summary>
-        /// Advances the 4-state per-nozzle rate limiter & envelope smoother by dt seconds,
+        /// Advances the per-nozzle rate limiter & envelope smoother by dt seconds (either
+        /// Realistic Solenoid PWM / PWPF mode or Analog rate-limited mode),
         /// and pushes filtered FX to ModuleRCSFX / ModuleRCS if enabled.
-        /// Returns true if any nozzle still has active FX, timers, or pending zero transitions.
+        /// Returns true if any nozzle still has active FX, timers, impulse accumulator, or pending zero transitions.
         /// </summary>
-        public bool Step(float dt, float attackAlpha, float releaseAlpha, float linearFloorDrop, bool applyStockFx)
+        public bool Step(float dt, float attackAlpha, float releaseAlpha, float linearFloorDrop, bool applyStockFx, bool solenoidPwmMode)
+        {
+            if (solenoidPwmMode)
+            {
+                return StepSolenoidPwm(dt, attackAlpha, releaseAlpha, linearFloorDrop, applyStockFx);
+            }
+            return StepAnalog(dt, attackAlpha, releaseAlpha, linearFloorDrop, applyStockFx);
+        }
+
+        /// <summary>
+        /// Realistic Solenoid PWM (PWPF / Leading-Edge Sigma-Delta Impulse Modulator):
+        /// Translates analog SAS/MechJeb throttle (0..1) into full-power ON/OFF spacecraft solenoid pulses.
+        /// - Low/medium throttle: exact impulse-conserving full-power puffs spaced by demand duty cycle.
+        /// - Above cooldown saturation: automatically widens pulse duration to preserve average impulse without chatter.
+        /// - High/manual throttle (>= PwmContinuousThreshold): instant 0-lag ignition and unbroken continuous burn.
+        /// - Physics, thrustForces[], propellant flow, and SAS torques remain 100% untouched.
+        /// </summary>
+        private bool StepSolenoidPwm(float dt, float attackAlpha, float releaseAlpha, float linearFloorDrop, bool applyStockFx)
+        {
+            int count = NozzleCount;
+            if (count <= 0)
+            {
+                return false;
+            }
+
+            float actThresh = RcsFxLimiterSettings.ActivationThreshold;
+            float deactThresh = RcsFxLimiterSettings.DeactivationThreshold;
+            float minOn = RcsFxLimiterSettings.MinOnTime;
+            float minOff = RcsFxLimiterSettings.MinOffTime;
+            float contThresh = RcsFxLimiterSettings.PwmContinuousThreshold;
+
+            float pulseQuantum = minOn > MinPwmPulseQuantum ? minOn : MinPwmPulseQuantum;
+            float preTrigger = pulseQuantum * PwmPreTriggerRatio;
+            float maxAccum = pulseQuantum * 1.5f;
+            float minAccum = -pulseQuantum * 1.25f;
+            float basePulsePower = SolenoidPulsePower;
+
+            bool anyActive = false;
+            bool anyTurningOff = false;
+            bool anyPositive = false;
+
+            float[] latestVis = LatestRawVisual;
+            float[] latestTrig = LatestRawTrigger;
+            float[] peakVisArr = PeakRawVisual;
+            float[] peakTrigArr = PeakRawTrigger;
+            byte[] states = NozzleState;
+            float[] holdArr = HoldTimer;
+            float[] coolArr = CooldownTimer;
+            float[] latchedArr = LatchedPower;
+            float[] accumArr = PwmAccumulator;
+            float[] curArr = CurrentPower;
+            float[] lastSent = LastSentFx;
+
+            for (int i = 0; i < count; i++)
+            {
+                float rawTrig = latestTrig[i];
+                float rawVis = latestVis[i];
+                float peakTrig = peakTrigArr[i];
+                float peakVis = peakVisArr[i];
+
+                // Consume inter-frame peak for next render frame
+                peakTrigArr[i] = rawTrig;
+                peakVisArr[i] = rawVis;
+
+                byte st = states[i];
+                float hold = holdArr[i];
+                float cool = coolArr[i];
+                float latched = latchedArr[i];
+                float accum = accumArr[i];
+
+                float pulsePower = basePulsePower;
+                if (rawVis > pulsePower)
+                {
+                    pulsePower = rawVis > 1f ? 1f : rawVis;
+                }
+                else if (peakVis > pulsePower)
+                {
+                    pulsePower = peakVis > 1f ? 1f : peakVis;
+                }
+
+                float target;
+
+                switch (st)
+                {
+                    case StateIdle:
+                    {
+                        float cmd = (rawTrig > 0f && rawTrig >= actThresh) ? rawTrig : ((peakTrig > 0f && peakTrig >= actThresh) ? peakTrig : 0f);
+                        if (cmd > 0f && pulsePower > 0f)
+                        {
+                            if (cmd >= contThresh)
+                            {
+                                // High/manual input: instant 0-lag solenoid ignition & continuous burn latch
+                                st = StateFiring;
+                                hold = pulseQuantum - dt;
+                                if (hold < 0f) hold = 0f;
+                                if (accum < preTrigger) accum = preTrigger;
+                                latched = pulsePower;
+                                target = pulsePower;
+                            }
+                            else
+                            {
+                                accum += cmd * dt;
+                                if (accum > maxAccum) accum = maxAccum;
+
+                                if (accum >= preTrigger)
+                                {
+                                    // Enough impulse accumulated: snap solenoid valve OPEN at full power
+                                    st = StateFiring;
+                                    hold = pulseQuantum - dt;
+                                    if (hold < 0f) hold = 0f;
+                                    accum -= dt;
+                                    if (accum < minAccum) accum = minAccum;
+                                    latched = pulsePower;
+                                    target = pulsePower;
+                                }
+                                else
+                                {
+                                    target = 0f;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            target = 0f;
+                            // Quiet idle bleed back to zero so stale impulse clears and module sleeps at 0.000 ms
+                            if (accum > 0f)
+                            {
+                                accum -= PwmIdlePosBleedRate * dt;
+                                if (accum <= PwmAccumZeroEpsilon) accum = 0f;
+                            }
+                            else if (accum < 0f)
+                            {
+                                accum += PwmIdleNegRecoverRate * dt;
+                                if (accum >= -PwmAccumZeroEpsilon) accum = 0f;
+                            }
+                        }
+                        break;
+                    }
+
+                    case StateFiring:
+                    {
+                        float cmd = (rawTrig > 0f && rawTrig >= deactThresh) ? rawTrig : 0f;
+                        if (hold > 0f)
+                        {
+                            hold -= dt;
+                            if (hold < 0f) hold = 0f;
+                        }
+
+                        if (cmd >= contThresh && pulsePower > 0f)
+                        {
+                            // Continuous burn lock while high/manual demand persists
+                            if (accum < preTrigger) accum = preTrigger;
+                            latched = pulsePower;
+                            target = pulsePower;
+                        }
+                        else
+                        {
+                            // Stay open while finishing Minimum Impulse Bit OR paying down surplus impulse
+                            bool stayOpen = hold > 0f || (accum > 0f && cmd > 0f);
+                            if (stayOpen)
+                            {
+                                accum += (cmd - 1f) * dt;
+                                if (accum < minAccum) accum = minAccum;
+                                else if (accum > maxAccum) accum = maxAccum;
+                                if (pulsePower > latched) latched = pulsePower;
+                                target = latched;
+                            }
+                            else
+                            {
+                                // Close solenoid valve cleanly into blowdown decay + valve lockout cooldown
+                                if (cmd > 0f)
+                                {
+                                    accum += cmd * dt;
+                                    if (accum > maxAccum) accum = maxAccum;
+                                }
+
+                                if (minOff > 0f)
+                                {
+                                    st = StateCooldown;
+                                    cool = minOff;
+                                }
+                                else
+                                {
+                                    st = StateIdle;
+                                    cool = 0f;
+                                }
+                                target = 0f;
+                            }
+                        }
+                        break;
+                    }
+
+                    case StateHoldTail:
+                    {
+                        // Graceful transition if user switched from Analog to Solenoid PWM mid-pulse
+                        hold -= dt;
+                        if (hold > 0f)
+                        {
+                            accum -= dt;
+                            if (accum < minAccum) accum = minAccum;
+                            target = latched;
+                        }
+                        else
+                        {
+                            hold = 0f;
+                            if (minOff > 0f)
+                            {
+                                st = StateCooldown;
+                                cool = minOff;
+                            }
+                            else
+                            {
+                                st = StateIdle;
+                                cool = 0f;
+                            }
+                            target = 0f;
+                        }
+                        break;
+                    }
+
+                    case StateCooldown:
+                    {
+                        float cmd = (rawTrig > 0f && rawTrig >= actThresh) ? rawTrig : ((peakTrig > 0f && peakTrig >= actThresh) ? peakTrig : 0f);
+                        if (cmd > 0f)
+                        {
+                            accum += cmd * dt;
+                            if (accum > maxAccum) accum = maxAccum;
+                        }
+
+                        cool -= dt;
+                        if (cool <= 0f)
+                        {
+                            cool = 0f;
+                            if (cmd >= contThresh && pulsePower > 0f)
+                            {
+                                st = StateFiring;
+                                hold = pulseQuantum - dt;
+                                if (hold < 0f) hold = 0f;
+                                if (accum < preTrigger) accum = preTrigger;
+                                latched = pulsePower;
+                                target = pulsePower;
+                            }
+                            else if (cmd > 0f && accum >= preTrigger && pulsePower > 0f)
+                            {
+                                st = StateFiring;
+                                hold = pulseQuantum - dt;
+                                if (hold < 0f) hold = 0f;
+                                accum -= dt;
+                                if (accum < minAccum) accum = minAccum;
+                                latched = pulsePower;
+                                target = pulsePower;
+                            }
+                            else
+                            {
+                                st = StateIdle;
+                                target = 0f;
+                            }
+                        }
+                        else
+                        {
+                            target = 0f;
+                        }
+                        break;
+                    }
+
+                    default:
+                        st = StateIdle;
+                        hold = 0f;
+                        cool = 0f;
+                        accum = 0f;
+                        target = 0f;
+                        break;
+                }
+
+                states[i] = st;
+                holdArr[i] = hold;
+                coolArr[i] = cool;
+                latchedArr[i] = latched;
+                accumArr[i] = accum;
+
+                // Realistic RCS envelope: fast concave solenoid attack + gradual exponential chamber-blowdown decay
+                float cur = AdvanceEnvelope(curArr[i], target, attackAlpha, releaseAlpha, linearFloorDrop);
+                curArr[i] = cur;
+
+                if (cur > 0f)
+                {
+                    anyPositive = true;
+                    anyActive = true;
+                }
+                else
+                {
+                    if (lastSent[i] > 0f)
+                    {
+                        anyTurningOff = true;
+                    }
+                    if (st != StateIdle || (rawTrig > 0f && rawTrig >= actThresh) || accum > PwmAccumZeroEpsilon || accum < -PwmAccumZeroEpsilon)
+                    {
+                        anyActive = true;
+                    }
+                }
+            }
+
+            if (applyStockFx && (anyTurningOff || anyPositive))
+            {
+                ApplyStockFx(count, curArr, lastSent, anyTurningOff, anyPositive);
+            }
+
+            return anyActive;
+        }
+
+        private bool StepAnalog(float dt, float attackAlpha, float releaseAlpha, float linearFloorDrop, bool applyStockFx)
         {
             int count = NozzleCount;
             if (count <= 0)
@@ -347,51 +676,7 @@ namespace RcsFxLimiter
                 latchedArr[i] = latched;
 
                 // Realistic RCS envelope: fast concave solenoid attack + gradual exponential chamber-blowdown decay
-                float cur = curArr[i];
-                if (target > cur)
-                {
-                    if (attackAlpha >= 1f)
-                    {
-                        cur = target;
-                    }
-                    else
-                    {
-                        cur += (target - cur) * attackAlpha;
-                        if (target - cur < 0.002f)
-                        {
-                            cur = target;
-                        }
-                    }
-                }
-                else if (target < cur)
-                {
-                    if (releaseAlpha >= 1f)
-                    {
-                        cur = target;
-                    }
-                    else
-                    {
-                        cur += (target - cur) * releaseAlpha;
-                        if (target <= 0f)
-                        {
-                            // Keep main decay (1.0 .. 0.05) pure exponential blowdown; only apply tiny linear
-                            // tail floor below 5% for smooth crossing of sharp 0.02 audio curves & clean snap-to-zero.
-                            if (cur < 0.05f)
-                            {
-                                cur -= linearFloorDrop;
-                            }
-                            if (cur <= SnapZeroThreshold)
-                            {
-                                cur = 0f;
-                            }
-                        }
-                        else if (cur - target < 0.001f)
-                        {
-                            cur = target;
-                        }
-                    }
-                }
-
+                float cur = AdvanceEnvelope(curArr[i], target, attackAlpha, releaseAlpha, linearFloorDrop);
                 curArr[i] = cur;
 
                 if (cur > 0f)
@@ -405,7 +690,7 @@ namespace RcsFxLimiter
                     {
                         anyTurningOff = true;
                     }
-                    if (st != StateIdle || rawTrig >= actThresh)
+                    if (st != StateIdle || (rawTrig > 0f && rawTrig >= actThresh))
                     {
                         anyActive = true;
                     }
@@ -418,6 +703,53 @@ namespace RcsFxLimiter
             }
 
             return anyActive;
+        }
+
+        private static float AdvanceEnvelope(float cur, float target, float attackAlpha, float releaseAlpha, float linearFloorDrop)
+        {
+            if (target > cur)
+            {
+                if (attackAlpha >= 1f)
+                {
+                    return target;
+                }
+
+                cur += (target - cur) * attackAlpha;
+                if (target - cur < 0.002f)
+                {
+                    cur = target;
+                }
+                return cur;
+            }
+
+            if (target < cur)
+            {
+                if (releaseAlpha >= 1f)
+                {
+                    return target;
+                }
+
+                cur += (target - cur) * releaseAlpha;
+                if (target <= 0f)
+                {
+                    // Keep main decay (1.0 .. 0.05) pure exponential blowdown; only apply tiny linear
+                    // tail floor below 5% for smooth crossing of sharp 0.02 audio curves & clean snap-to-zero.
+                    if (cur < 0.05f)
+                    {
+                        cur -= linearFloorDrop;
+                    }
+                    if (cur <= SnapZeroThreshold)
+                    {
+                        cur = 0f;
+                    }
+                }
+                else if (cur - target < 0.001f)
+                {
+                    cur = target;
+                }
+            }
+
+            return cur;
         }
 
         private void ApplyStockFx(int count, float[] curArr, float[] lastSent, bool anyTurningOff, bool anyPositive)
